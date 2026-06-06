@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import json
 import argparse
@@ -23,19 +25,22 @@ console = Console()
 client = anthropic.Anthropic()   # reads ANTHROPIC_API_KEY from env
 MODEL  = "claude-sonnet-4-20250514"
 
-def _call_claude(system:str, content:str, max_tokens: int = 1500) -> str:
-    response = client.messages.create(
-        model = MODEL,
-        max_tokens= max_tokens,
-        system= system,
-        messages=[{'role': 'user', 'content': 'content'}]
 
+def _call_claude(system: str, content: str, max_tokens: int = 1500) -> str:
+    response = client.messages.create(
+        model=MODEL,
+        max_tokens=max_tokens,
+        system=system,
+        messages=[{'role': 'user', 'content': content}]
     )
-    return response[0].text.strip()
-def _section_header(title:str, color:str = 'cyan') -> None:
-    console.print(f"\n[bold{color}]{('_'*60)}[/bold{color}]")
-    console.print(f"[bold{color}]  {title} [/bold{color}]")
-    console.print(f"\n[bold{color}]{('_'*60)}[/bold{color}]")
+    return response.content[0].text.strip()
+
+
+def _section_header(title: str, color: str = 'cyan') -> None:
+    console.print(f"\n[bold {color}]{('_' * 60)}[/bold {color}]")
+    console.print(f"[bold {color}]  {title} [/bold {color}]")
+    console.print(f"\n[bold {color}]{('_' * 60)}[/bold {color}]")
+
 
 class ETLagent:
     SYSTEM = textwrap.dedent("""
@@ -52,26 +57,30 @@ class ETLagent:
           Be concise but specific. Use plain English, no markdown tables.
           End with a one-sentence "ETL STATUS: OK" or "ETL STATUS: WARNING – <reason>".
       """)
-    def run(self, source: Union[str, pd.DataFrame], target: str) -> dict[str,Any]:
-        _section_header("ETL agent","green")
-        with Progress(SpinnerColumn(), TextColumn("[Green]{task.description}"), console=console ) as prog:
-            t = prog.add_task("loading data...")
+
+    def run(self, source: str | pd.DataFrame) -> dict[str, Any]:
+        _section_header("ETL AGENT", "green")
+        with Progress(SpinnerColumn(), TextColumn("[green]{task.description}"), console=console) as prog:
+            t = prog.add_task("Loading data...")
             if isinstance(source, pd.DataFrame):
-                raw=source.copy()
+                raw = source.copy()
             elif source.endswith(".csv"):
-                raw=pd.read_csv(source)
+                raw = pd.read_csv(source)
             elif source.endswith(".json"):
-                raw=pd.read_json(source)
-            elif source.endswith(".docx"):
+                raw = pd.read_json(source)
+
+            elif source.endswith(".xlsx"):
                 raw = pd.read_excel(source)
-            elif source.endswith(".xlm"):
+
+            elif source.endswith(".xml"):
                 raw = pd.read_xml(source)
             else:
                 raise ValueError(f"Unsupported file type: {source}")
-            prog.update(t, description="data loaded")
+            prog.update(t, description="Data loaded ✓")
+
         console.print(f"Raw shape [yellow]  {raw.shape} [/yellow]")
 
-        with Progress(SpinnerColumn(), TextColumn("[Yellow]{task.description}"), console=console ) as prog:
+        with Progress(SpinnerColumn(), TextColumn("[yellow]{task.description}"), console=console) as prog:
             t = prog.add_task("Transforming data...")
             df = raw.copy()
 
@@ -80,32 +89,31 @@ class ETLagent:
 
             # drop duplicates
             num_of_duplicates = df.duplicated().sum()
-            df.drop_duplicates()
-            # convert to numric
+            df = df.drop_duplicates()
 
+            # convert to numeric
             for col in df.columns:
                 try:
-                    df[col] = df.to_numeric(df[col])
-                except(ValueError, TypeError):
+                    df[col] = pd.to_numeric(df[col], errors='coerce')
+                except (ValueError, TypeError):
                     pass
 
-            ######### replace null with median
-
-            num_of_nulls = raw.isnull().sum().sum()
+            # replace nulls with mean
+            num_of_nulls = df.isnull().sum().sum()
             numeric_cols = df.select_dtypes(include=[np.number]).columns
             df[numeric_cols] = df[numeric_cols].fillna(df[numeric_cols].mean())
             nulls_after = df.isnull().sum().sum()
 
-            # flag iqr
-            outliers_dict= dict[str,int]
+            # flag IQR outliers
+            outliers_dict: dict[str, int] = {}
             for col in numeric_cols:
-                q1,q3= df[col].quantile(0.25), df[col].quantile(0.75)
+                q1, q3 = df[col].quantile(0.25), df[col].quantile(0.75)
                 iqr = q3 - q1
                 mask = (df[col] < q1 - 1.5 * iqr) | (df[col] > q3 + 1.5 * iqr)
                 if mask.sum() > 0:
                     outliers_dict[col] = int(mask.sum())
 
-            prog.update(t, description="cleaning done")
+            prog.update(t, description="Cleaning done ✓")
 
         snapshot = df.head(5).to_json(orient="records", indent=2)
         describe = df.describe(include="all").to_json(indent=2)
@@ -124,6 +132,7 @@ class ETLagent:
                    Descriptive stats:
                    {describe}
                """)
+
         with Progress(SpinnerColumn(), TextColumn("[green]{task.description}"),
                       console=console) as prog:
             t = prog.add_task("Generating ETL report via Claude…")
@@ -141,6 +150,7 @@ class ETLagent:
             "outlier_flags": outliers_dict,
             "report": report,
         }
+
 
 class InferentialAgent:
     """
@@ -174,19 +184,19 @@ class InferentialAgent:
         df: pd.DataFrame = etl_result["clean_df"]
         num_df = df.select_dtypes(include="number")
 
-        with Progress(SpinnerColumn(), TextColumn("[blue]{task.description}"),console=console) as prog:
+        with Progress(SpinnerColumn(), TextColumn("[blue]{task.description}"), console=console) as prog:
             t = prog.add_task("Computing statistics…")
-            # descriptive
-            desc =df.describe().to_dict()
 
-            # coleration matrix
+            # descriptive
+            desc = df.describe().to_dict()
+
+            # correlation matrix
             corr_pearson = num_df.corr(method="pearson").round(decimals=3).to_dict()
 
             # Normality (Shapiro-Wilk, max 5000 rows)
             normality: dict[str, dict] = {}
             for col in num_df.columns:
-                sample = num_df[col].dropna().sample(min(len(num_df), 5000),
-                                                     random_state=42)
+                sample = num_df[col].dropna().sample(min(len(num_df), 5000), random_state=42)
                 stat, p = stats.shapiro(sample)
                 normality[col] = {"statistic": round(float(stat), 4),
                                   "p_value": round(float(p), 4),
@@ -271,21 +281,21 @@ class PredicativeAgent:
             y = num_df[target_col].values
             X = np.arange(len(y)).reshape(-1, 1)  # index as time proxy
 
-            #linear regression
+            # linear regression
             lin_model = LinearRegression()
-            lin_model.fit(X,y)
+            lin_model.fit(X, y)
             lin_r2 = float(lin_model.score(X, y))
             lin_pred = lin_model.predict(X)
-            lin_mse =float(np.mean((y - lin_pred)**2))
+            lin_mse = float(np.mean((y - lin_pred) ** 2))
 
-            #poly-linear regression
+            # polynomial regression
             poly_model = make_pipeline(PolynomialFeatures(2), LinearRegression())
-            poly_model.fit(X,y)
+            poly_model.fit(X, y)
             poly_r2 = float(poly_model.score(X, y))
             poly_pred = poly_model.predict(X)
-            poly_mse = float(np.mean((y - poly_pred)**2))
+            poly_mse = float(np.mean((y - poly_pred) ** 2))
 
-            ## 5-step ahead forecast
+            # 5-step ahead forecast
             future_idx = np.arange(len(y), len(y) + 5).reshape(-1, 1)
             lin_forecast  = lin_model.predict(future_idx).round(4).tolist()
             poly_forecast = poly_model.predict(future_idx).round(4).tolist()
@@ -300,6 +310,7 @@ class PredicativeAgent:
 
             prog.update(t, description="Models fitted ✓")
 
+
         user_prompt = textwrap.dedent(f"""
             Target column: {target_col}
             Observations: {len(y)}
@@ -312,7 +323,13 @@ class PredicativeAgent:
               Coefficient: {float(lin_model.coef_[0]):.4f}
               Intercept: {float(lin_model.intercept_):.4f}
               5-step forecast: {lin_forecast}
-                     Rolling window ({window}) mean (last 10): {rolling_mean[-10:]}
+
+            Polynomial regression (degree 2):
+              R²:  {poly_r2:.4f}
+              MSE: {poly_mse:.4f}
+              5-step forecast: {poly_forecast}
+
+            Rolling window ({window}) mean (last 10): {rolling_mean[-10:]}
             Rolling window ({window}) std  (last 10): {rolling_std[-10:]}
 
             Kendall tau trend test:
@@ -346,164 +363,7 @@ class PredicativeAgent:
             "report": report,
         }
 
-    class OrchestratorAgent:
-        VALIDATION_SYSTEM = textwrap.dedent("""
-                You are the Orchestrator Agent validating output from a specialist agent.
-                You receive the agent's report. Decide if it is:
-                  PASS  — complete, specific, and actionable
-                  FAIL  — vague, incomplete, or missing required sections
 
-                Respond with exactly one line: PASS or FAIL – <one sentence reason>.
-            """)
-
-        SYNTHESIS_SYSTEM = textwrap.dedent("""
-                You are the Orchestrator Agent synthesising results from three specialist agents:
-                ETLAgent, InferentialAgent, and PredictiveAgent.
-
-                Produce a unified executive summary that:
-                1. Confirms data readiness (ETL findings)
-                2. States the key statistical insights (inferential findings)
-                3. Presents the predictive outlook and forecasts
-                4. Highlights cross-cutting themes or tensions between agents' findings
-                5. Ends with 3 concrete, prioritised recommendations for a data analyst
-
-                Tone: senior data analyst briefing a non-technical stakeholder.
-                Length: 300-400 words. No markdown tables. Bullet points are fine.
-            """)
-
-        def _validate(self, agent_name: str, report: str) -> tuple[bool, str]:
-            result = _call_claude(
-                self.VALIDATION_SYSTEM,
-                f"Agent: {agent_name}\n\nReport:\n{report}",
-                max_tokens=100,
-            )
-            passed = result.strip().upper().startswith("PASS")
-            return passed, result
-
-        def run(self, source: Union[str, pd.DataFrame]) -> dict[str, Any]:
-            _section_header("ORCHESTRATOR — PIPELINE START", "yellow")
-            console.print(f"  [dim]Started at {datetime.now().strftime('%H:%M:%S')}[/dim]\n")
-
-            results: dict[str, Any] = {}
-            MAX_RETRIES = 1
-
-            #__ ETL section
-
-            for attempt in range(MAX_RETRIES + 1):
-                passed, reason = self._validate("ETLAgent", etl_result["report"])
-                if passed:
-                    console.print(f"  [green]✓ ETL validation passed[/green]")
-                    break
-                console.print(f"  [red]✗ ETL validation failed ({reason}) — retrying…[/red]")
-                if attempt < MAX_RETRIES:
-                    etl_result =ETLagent.run(source)
-            results["etl"] = etl_result
-
-            #__ inferial section
-
-            inf_agent = InferentialAgent()
-            inf_result = inf_agent.run(etl_result)
-
-            for attempt in range(MAX_RETRIES + 1):
-                passed, reason = self._validate("InferentialAgent", inf_result["report"])
-                if passed:
-                    console.print(f"  [green]✓ Inferential validation passed[/green]")
-                    break
-                console.print(f"  [red]✗ Inferential validation failed ({reason}) — retrying…[/red]")
-                if attempt < MAX_RETRIES:
-                    inf_result = inf_agent.run(etl_result)
-            results["inferential"] = inf_result
-
-            #__ predictive
-
-            pred_agent = PredicativeAgent()
-            pred_result = pred_agent.run(etl_result, inf_result)
-
-            for attempt in range(MAX_RETRIES + 1):
-                passed, reason = self._validate("PredictiveAgent", pred_result["report"])
-                if passed:
-                    console.print(f"  [green]✓ Predictive validation passed[/green]")
-                    break
-                console.print(f"  [red]✗ Predictive validation failed ({reason}) — retrying…[/red]")
-                if attempt < MAX_RETRIES:
-                    pred_result = pred_agent.run(etl_result, inf_result)
-            results["predictive"] = pred_result
-
-            _section_header("ORCHESTRATOR — SYNTHESIS", "yellow")
-
-            synthesis_prompt = textwrap.dedent(f"""
-                ETL REPORT
-                ──────────
-                {etl_result['report']}
-
-                Dupes removed: {etl_result['dupes_removed']}
-                Nulls filled:  {etl_result['nulls_filled']}
-                Outlier flags: {json.dumps(etl_result['outlier_flags'])}
-
-                INFERENTIAL REPORT
-                ──────────────────
-                {inf_result['report']}
-
-                PREDICTIVE REPORT
-                ─────────────────
-                {pred_result['report']}
-
-                Target column: {pred_result['target_col']}
-                Linear R²:     {pred_result['linear_r2']:.4f}
-                Polynomial R²: {pred_result['poly_r2']:.4f}
-                5-step linear forecast:  {pred_result['linear_forecast']}
-                5-step polynomial forecast: {pred_result['poly_forecast']}
-                Significant monotonic trend: {"Yes" if pred_result['kendall_p'] < 0.05 else "No"}
-            """)
-
-            with Progress(SpinnerColumn(), TextColumn("[yellow]{task.description}"),
-                          console=console) as prog:
-                t = prog.add_task("Generating executive summary…")
-                summary = _call_claude(self.SYNTHESIS_SYSTEM, synthesis_prompt, max_tokens=1500)
-                prog.update(t, description="Executive summary ready ✓")
-
-            results["summary"] = summary
-
-
-            #___Final results
-
-            console.print(Panel(
-                summary,
-                title="[bold yellow]EXECUTIVE SUMMARY — Combined Agent Report[/bold yellow]",
-                border_style="yellow",
-                padding=(1, 2),
-            ))
-
-            #__ metrics table
-
-            table = Table(title="Pipeline Metrics", border_style="dim", show_lines=True)
-            table.add_column("Agent", style="bold")
-            table.add_column("Status")
-            table.add_column("Key metric")
-
-            etl_status = "ETL STATUS: OK" in etl_result["report"]
-            inf_status = "INFERENTIAL STATUS: OK" in inf_result["report"]
-            pred_status = "PREDICTIVE STATUS: OK" in pred_result["report"]
-
-            table.add_row(
-                "ETLAgent",
-                "[green]OK[/green]" if etl_status else "[yellow]WARNING[/yellow]",
-                f"Nulls filled: {etl_result['nulls_filled']} | Dupes removed: {etl_result['dupes_removed']}"
-            )
-            table.add_row(
-                "InferentialAgent",
-                "[green]OK[/green]" if inf_status else "[yellow]NOTE[/yellow]",
-                f"Columns tested: {len(inf_result['t_tests'])}"
-            )
-            table.add_row(
-                "PredictiveAgent",
-                "[green]OK[/green]" if pred_status else "[yellow]LOW-CONFIDENCE[/yellow]",
-                f"Target: {pred_result['target_col']} | Linear R²: {pred_result['linear_r2']:.3f} | Poly R²: {pred_result['poly_r2']:.3f}"
-            )
-            console.print(table)
-            console.print(f"\n  [dim]Finished at {datetime.now().strftime('%H:%M:%S')}[/dim]\n")
-
-            return results
 
 class OrchestratorAgent:
     VALIDATION_SYSTEM = textwrap.dedent("""
@@ -531,139 +391,166 @@ class OrchestratorAgent:
             """)
 
     def _validate(self, agent_name: str, report: str) -> tuple[bool, str]:
-            result = _call_claude(
-                self.VALIDATION_SYSTEM,
-                f"Agent: {agent_name}\n\nReport:\n{report}",
-                max_tokens=100,
-            )
-            passed = result.strip().upper().startswith("PASS")
-            return passed, result
+        result = _call_claude(
+            self.VALIDATION_SYSTEM,
+            f"Agent: {agent_name}\n\nReport:\n{report}",
+            max_tokens=100,
+        )
+        passed = result.strip().upper().startswith("PASS")
+        return passed, result
 
-    def run(self, source: Union[str, pd.DataFrame]) -> dict[str, Any]:
-            _section_header("ORCHESTRATOR — PIPELINE START", "yellow")
-            console.print(f"  [dim]Started at {datetime.now().strftime('%H:%M:%S')}[/dim]\n")
+    def run(self, source: str | pd.DataFrame) -> dict[str, Any]:
+        _section_header("ORCHESTRATOR — PIPELINE START", "yellow")
+        console.print(f"  [dim]Started at {datetime.now().strftime('%H:%M:%S')}[/dim]\n")
 
-            results: dict[str, Any] = {}
-            MAX_RETRIES = 1
+        results: dict[str, Any] = {}
+        MAX_RETRIES = 1
 
-            #__ ETL section
+        # ETL section
+        etl_agent = ETLagent()
+        etl_result = etl_agent.run(source)
 
-            for attempt in range(MAX_RETRIES + 1):
-                passed, reason = self._validate("ETLAgent", etl_result["report"])
-                if passed:
-                    console.print(f"  [green]✓ ETL validation passed[/green]")
-                    break
-                console.print(f"  [red]✗ ETL validation failed ({reason}) — retrying…[/red]")
-                if attempt < MAX_RETRIES:
-                    etl_result =ETLagent.run(source)
-            results["etl"] = etl_result
+        for attempt in range(MAX_RETRIES + 1):
+            passed, reason = self._validate("ETLAgent", etl_result["report"])
+            if passed:
+                console.print(f"  [green]✓ ETL validation passed[/green]")
+                break
+            console.print(f"  [red]✗ ETL validation failed ({reason}) — retrying…[/red]")
+            if attempt < MAX_RETRIES:
 
-            #__ inferial section
+                etl_result = etl_agent.run(source)
+        results["etl"] = etl_result
 
-            inf_agent = InferentialAgent()
-            inf_result = inf_agent.run(etl_result)
+        # Inferential section
+        inf_agent = InferentialAgent()
+        inf_result = inf_agent.run(etl_result)
 
-            for attempt in range(MAX_RETRIES + 1):
-                passed, reason = self._validate("InferentialAgent", inf_result["report"])
-                if passed:
-                    console.print(f"  [green]✓ Inferential validation passed[/green]")
-                    break
-                console.print(f"  [red]✗ Inferential validation failed ({reason}) — retrying…[/red]")
-                if attempt < MAX_RETRIES:
-                    inf_result = inf_agent.run(etl_result)
-            results["inferential"] = inf_result
+        for attempt in range(MAX_RETRIES + 1):
+            passed, reason = self._validate("InferentialAgent", inf_result["report"])
+            if passed:
+                console.print(f"  [green]✓ Inferential validation passed[/green]")
+                break
+            console.print(f"  [red]✗ Inferential validation failed ({reason}) — retrying…[/red]")
+            if attempt < MAX_RETRIES:
+                inf_result = inf_agent.run(etl_result)
+        results["inferential"] = inf_result
 
-            #__ predictive
+        # Predictive section
+        pred_agent = PredicativeAgent()
+        pred_result = pred_agent.run(etl_result, inf_result)
 
-            pred_agent = PredicativeAgent()
-            pred_result = pred_agent.run(etl_result, inf_result)
+        for attempt in range(MAX_RETRIES + 1):
+            passed, reason = self._validate("PredictiveAgent", pred_result["report"])
+            if passed:
+                console.print(f"  [green]✓ Predictive validation passed[/green]")
+                break
+            console.print(f"  [red]✗ Predictive validation failed ({reason}) — retrying…[/red]")
+            if attempt < MAX_RETRIES:
+                pred_result = pred_agent.run(etl_result, inf_result)
+        results["predictive"] = pred_result
 
-            for attempt in range(MAX_RETRIES + 1):
-                passed, reason = self._validate("PredictiveAgent", pred_result["report"])
-                if passed:
-                    console.print(f"  [green]✓ Predictive validation passed[/green]")
-                    break
-                console.print(f"  [red]✗ Predictive validation failed ({reason}) — retrying…[/red]")
-                if attempt < MAX_RETRIES:
-                    pred_result = pred_agent.run(etl_result, inf_result)
-            results["predictive"] = pred_result
+        _section_header("ORCHESTRATOR — SYNTHESIS", "yellow")
 
-            _section_header("ORCHESTRATOR — SYNTHESIS", "yellow")
+        synthesis_prompt = textwrap.dedent(f"""
+            ETL REPORT
+            ──────────
+            {etl_result['report']}
 
-            synthesis_prompt = textwrap.dedent(f"""
-                ETL REPORT
-                ──────────
-                {etl_result['report']}
+            Dupes removed: {etl_result['dupes_removed']}
+            Nulls filled:  {etl_result['nulls_filled']}
+            Outlier flags: {json.dumps(etl_result['outlier_flags'])}
 
-                Dupes removed: {etl_result['dupes_removed']}
-                Nulls filled:  {etl_result['nulls_filled']}
-                Outlier flags: {json.dumps(etl_result['outlier_flags'])}
+            INFERENTIAL REPORT
+            ──────────────────
+            {inf_result['report']}
 
-                INFERENTIAL REPORT
-                ──────────────────
-                {inf_result['report']}
+            PREDICTIVE REPORT
+            ─────────────────
+            {pred_result['report']}
 
-                PREDICTIVE REPORT
-                ─────────────────
-                {pred_result['report']}
+            Target column: {pred_result['target_col']}
+            Linear R²:     {pred_result['linear_r2']:.4f}
+            Polynomial R²: {pred_result['poly_r2']:.4f}
+            5-step linear forecast:  {pred_result['linear_forecast']}
+            5-step polynomial forecast: {pred_result['poly_forecast']}
+            Significant monotonic trend: {"Yes" if pred_result['kendall_p'] < 0.05 else "No"}
+        """)
 
-                Target column: {pred_result['target_col']}
-                Linear R²:     {pred_result['linear_r2']:.4f}
-                Polynomial R²: {pred_result['poly_r2']:.4f}
-                5-step linear forecast:  {pred_result['linear_forecast']}
-                5-step polynomial forecast: {pred_result['poly_forecast']}
-                Significant monotonic trend: {"Yes" if pred_result['kendall_p'] < 0.05 else "No"}
-            """)
+        with Progress(SpinnerColumn(), TextColumn("[yellow]{task.description}"),
+                      console=console) as prog:
+            t = prog.add_task("Generating executive summary…")
+            summary = _call_claude(self.SYNTHESIS_SYSTEM, synthesis_prompt, max_tokens=1500)
+            prog.update(t, description="Executive summary ready ✓")
 
-            with Progress(SpinnerColumn(), TextColumn("[yellow]{task.description}"),
-                          console=console) as prog:
-                t = prog.add_task("Generating executive summary…")
-                summary = _call_claude(self.SYNTHESIS_SYSTEM, synthesis_prompt, max_tokens=1500)
-                prog.update(t, description="Executive summary ready ✓")
+        results["summary"] = summary
 
-            results["summary"] = summary
+        # Final results
+        console.print(Panel(
+            summary,
+            title="[bold yellow]EXECUTIVE SUMMARY — Combined Agent Report[/bold yellow]",
+            border_style="yellow",
+            padding=(1, 2),
+        ))
+
+        # Metrics table
+        table = Table(title="Pipeline Metrics", border_style="dim", show_lines=True)
+        table.add_column("Agent", style="bold")
+        table.add_column("Status")
+        table.add_column("Key Metric")
+
+        etl_status  = "ETL STATUS: OK" in etl_result["report"]
+        inf_status  = "INFERENTIAL STATUS: OK" in inf_result["report"]
+        pred_status = "PREDICTIVE STATUS: OK" in pred_result["report"]
+
+        table.add_row(
+            "ETLAgent",
+            "[green]OK[/green]" if etl_status else "[yellow]WARNING[/yellow]",
+            f"Nulls filled: {etl_result['nulls_filled']} | Dupes removed: {etl_result['dupes_removed']}"
+        )
+        table.add_row(
+            "InferentialAgent",
+            "[green]OK[/green]" if inf_status else "[yellow]NOTE[/yellow]",
+            f"Columns tested: {len(inf_result['t_tests'])}"
+        )
+        table.add_row(
+            "PredictiveAgent",
+            "[green]OK[/green]" if pred_status else "[yellow]LOW-CONFIDENCE[/yellow]",
+            f"Target: {pred_result['target_col']} | Linear R²: {pred_result['linear_r2']:.3f} | Poly R²: {pred_result['poly_r2']:.3f}"
+        )
+        console.print(table)
+        console.print(f"\n  [dim]Finished at {datetime.now().strftime('%H:%M:%S')}[/dim]\n")
+
+        return results
 
 
-            #___Final results
+# Demo data generator
+def _make_demo_data() -> pd.DataFrame:
 
-            console.print(Panel(
-                summary,
-                title="[bold yellow]EXECUTIVE SUMMARY — Combined Agent Report[/bold yellow]",
-                border_style="yellow",
-                padding=(1, 2),
-            ))
+    rng = np.random.default_rng(42)
+    n = 60  # 5 years of monthly data
 
-            #__ metrics table
+    time_idx   = np.arange(n)
+    revenue    = 50_000 + 800 * time_idx + rng.normal(0, 3_000, n)
+    units      = (revenue / rng.uniform(18, 22, n)).astype(int)
+    cac        = 120 + rng.normal(0, 15, n)
+    churn_rate = np.clip(0.05 - 0.0003 * time_idx + rng.normal(0, 0.01, n), 0.01, 0.15)
 
-            table = Table(title="Pipeline Metrics", border_style="dim", show_lines=True)
-            table.add_column("Agent", style="bold")
-            table.add_column("Status")
-            table.add_column("Key metric")
+    df = pd.DataFrame({
+        "Month":      pd.date_range("2020-01", periods=n, freq="ME").strftime("%Y-%m"),
+        "Revenue":    revenue.round(2),
+        "Units Sold": units,
+        "CAC":        cac.round(2),
+        "Churn Rate": churn_rate.round(4),
+        "Region":     rng.choice(["EMEA", "APAC", "AMER"], n),
+    })
 
-            etl_status = "ETL STATUS: OK" in etl_result["report"]
-            inf_status = "INFERENTIAL STATUS: OK" in inf_result["report"]
-            pred_status = "PREDICTIVE STATUS: OK" in pred_result["report"]
+    # Inject imperfections
+    df.loc[rng.choice(n, 5, replace=False), "Revenue"]    = np.nan  # missing
+    df.loc[rng.choice(n, 3, replace=False), "Units Sold"] = np.nan
+    df.loc[10, "Revenue"] = 250_000   # outlier
+    df = pd.concat([df, df.iloc[[0, 1]]], ignore_index=True)  # duplicates
 
-            table.add_row(
-                "ETLAgent",
-                "[green]OK[/green]" if etl_status else "[yellow]WARNING[/yellow]",
-                f"Nulls filled: {etl_result['nulls_filled']} | Dupes removed: {etl_result['dupes_removed']}"
-            )
-            table.add_row(
-                "InferentialAgent",
-                "[green]OK[/green]" if inf_status else "[yellow]NOTE[/yellow]",
-                f"Columns tested: {len(inf_result['t_tests'])}"
-            )
-            table.add_row(
-                "PredictiveAgent",
-                "[green]OK[/green]" if pred_status else "[yellow]LOW-CONFIDENCE[/yellow]",
-                f"Target: {pred_result['target_col']} | Linear R²: {pred_result['linear_r2']:.3f} | Poly R²: {pred_result['poly_r2']:.3f}"
-            )
-            console.print(table)
-            console.print(f"\n  [dim]Finished at {datetime.now().strftime('%H:%M:%S')}[/dim]\n")
-
-            return results
-
+    return df
 
 
 def main():
@@ -678,7 +565,7 @@ def main():
         source = args.json
     else:
         console.print("[dim]No data file specified — using built-in demo dataset.[/dim]\n")
-
+        source = _make_demo_data()
 
     orchestrator = OrchestratorAgent()
     orchestrator.run(source)
@@ -686,23 +573,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

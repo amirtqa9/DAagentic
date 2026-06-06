@@ -4,7 +4,7 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="9290b651-de21-4811-8a42-48f944aad6fd" name="Changes" comment="Start">
+    <list default="true" id="9290b651-de21-4811-8a42-48f944aad6fd" name="Changes" comment="Finishing Orchistraror agent.">
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/ETLagent.py" beforeDir="false" afterPath="$PROJECT_DIR$/ETLagent.py" afterDir="false" />
     </list>
@@ -76,7 +76,7 @@
       <updated>1779565689792</updated>
       <workItem from="1779565690924" duration="6934000" />
       <workItem from="1779885156678" duration="8989000" />
-      <workItem from="1780484387305" duration="2097000" />
+      <workItem from="1780484387305" duration="6515000" />
     </task>
     <task id="LOCAL-00001" summary="Start">
       <option name="closed" value="true" />
@@ -86,7 +86,15 @@
       <option name="project" value="LOCAL" />
       <updated>1779626152512</updated>
     </task>
-    <option name="localTasksCounter" value="2" />
+    <task id="LOCAL-00002" summary="Finishing Orchistraror agent.">
+      <option name="closed" value="true" />
+      <created>1780650966653</created>
+      <option name="number" value="00002" />
+      <option name="presentableId" value="LOCAL-00002" />
+      <option name="project" value="LOCAL" />
+      <updated>1780650966653</updated>
+    </task>
+    <option name="localTasksCounter" value="3" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -94,6 +102,21 @@
   </component>
   <component name="VcsManagerConfiguration">
     <MESSAGE value="Start" />
-    <option name="LAST_COMMIT_MESSAGE" value="Start" />
+    <MESSAGE value="Finishing Orchistraror agent." />
+    <option name="LAST_COMMIT_MESSAGE" value="Finishing Orchistraror agent." />
+  </component>
+  <component name="XDebuggerManager">
+    <breakpoint-manager>
+      <breakpoints>
+        <line-breakpoint enabled="true" suspend="THREAD" type="python-line">
+          <url>file://$PROJECT_DIR$/ETLagent.py</url>
+          <line>410</line>
+          <option name="timeStamp" value="1" />
+        </line-breakpoint>
+      </breakpoints>
+    </breakpoint-manager>
+  </component>
+  <component name="com.intellij.coverage.CoverageDataManagerImpl">
+    <SUITE FILE_PATH="coverage/DAagentic$ETLagent.coverage" NAME="ETLagent Coverage Results" MODIFIED="1780690670895" SOURCE_PROVIDER="com.intellij.coverage.DefaultCoverageFileProvider" RUNNER="coverage.py" COVERAGE_BY_TEST_ENABLED="false" COVERAGE_TRACING_ENABLED="false" WORKING_DIRECTORY="$PROJECT_DIR$" />
   </component>
 </project>
