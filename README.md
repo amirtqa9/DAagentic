@@ -75,7 +75,7 @@ Each specialist agent generates a Claude-written narrative report. The Orchestra
 ### 1. Install dependencies
 
 ```bash
-pip install anthropic pandas numpy scipy scikit-learn rich
+python3 -m pip install -r requirements.txt
 ```
 
 ### 2. Set your API key
@@ -88,13 +88,13 @@ export ANTHROPIC_API_KEY=your_key_here
 
 ```bash
 # Use the built-in demo dataset (60-row synthetic sales data)
-python agentic_pipeline.py
+python ETLagent.py
 
 # Pass a CSV
-python agentic_pipeline.py --csv path/to/data.csv
+python ETLagent.py --csv path/to/data.csv
 
 # Pass a JSON file
-python agentic_pipeline.py --json path/to/data.json
+python ETLagent.py --json path/to/data.json
 ```
 
 ---
@@ -114,7 +114,7 @@ python agentic_pipeline.py --json path/to/data.json
 ## Programmatic Usage
 
 ```python
-from agentic_pipeline import OrchestratorAgent, _make_demo_data
+from ETLagent import OrchestratorAgent, _make_demo_data
 import pandas as pd
 
 # From a file path
@@ -200,7 +200,7 @@ When run with no arguments, the pipeline uses a built-in 60-row synthetic monthl
 
 ## Configuration
 
-The model and retry behaviour can be changed at the top of `agentic_pipeline.py`:
+The model and retry behaviour can be changed at the top of `ETLagent.py`:
 
 ```python
 MODEL       = "claude-sonnet-4-20250514"  # swap to any Claude model

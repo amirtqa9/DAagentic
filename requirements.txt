@@ -1,0 +1,6 @@
+anthropic>=0.40,<1
+pandas>=2,<3
+numpy>=2,<3
+scipy>=1.13,<2
+scikit-learn>=1.5,<2
+rich>=13,<15
