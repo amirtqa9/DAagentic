@@ -168,7 +168,7 @@ class OrchestratorAgent:
         table.add_row(
             "InferentialAgent",
             "[green]OK[/green]" if inf_status else "[yellow]NOTE[/yellow]",
-            f"Columns tested: {len(inf_result['t_tests'])}"
+            f"Comparisons run: {len(inf_result['comparisons'])}"
         )
         table.add_row(
             "PredictiveAgent",
