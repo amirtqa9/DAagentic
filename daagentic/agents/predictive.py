@@ -2,115 +2,84 @@ from __future__ import annotations
 
 import json
 import textwrap
-from datetime import datetime
 from typing import Any
 
-import numpy as np
-import pandas as pd
-from scipy import stats
-from sklearn.linear_model import LinearRegression
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import PolynomialFeatures
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
-from rich.table import Table
 
-from .. import config, llm
+from .. import forecast as fc
+from .. import llm, stats
 from ..ui import console, section_header
 
 
 class PredictiveAgent:
+    """Fits trend models on the real time axis (the Month column) and forecasts 5 periods.
+
+    The numbers come from `forecast.py`; Claude only writes the narrative.
+    """
 
     SYSTEM = textwrap.dedent("""
         You are the Predictive Analysis Agent in a multi-agent data pipeline.
-        You receive regression model metrics, R² scores, forecasts, and
+        You receive regression model metrics, R² scores, forecasts, hold-out errors and
         trend information computed from the cleaned dataset. Your job is to:
 
         1. Assess model quality (R² interpretation: <0.3 weak, 0.3-0.7 moderate, >0.7 strong).
-        2. Compare linear vs polynomial fit — explain which is more appropriate and why.
-        3. Interpret the 5-step forecast values in context.
+        2. Compare linear vs polynomial fit - use the hold-out error, not only in-sample R²,
+           and explain which is more appropriate and why.
+        3. Interpret the 5-period forecast values in context, using the period labels given.
         4. Highlight any trend, seasonality, or drift detected.
-        5. State confidence limits and caveats honestly.
+        5. State confidence limits and caveats honestly (in-sample R² on a trend is optimistic).
 
         Be predictive and forward-looking. No markdown tables. Bullet points are fine.
         End with "PREDICTIVE STATUS: OK" or "PREDICTIVE STATUS: LOW-CONFIDENCE – <reason>".
     """)
 
-    def run(self, etl_result: dict, inferential_result: dict) -> dict[str, Any]:
-        section_header("PREDICTIVE AGENT", "magenta")
+    def analyze(self, etl_result: dict, inferential_result: dict, target: str | None = None) -> dict[str, Any]:
+        df = etl_result["clean_df"]
+        num_cols = stats.numeric_columns(df, etl_result.get("column_types"))
+        result = fc.forecast(df, num_cols, etl_result.get("time_col"), target=target)
+        result["agent"] = "PredictiveAgent"
+        result["correlates"] = {k: v for k, v in inferential_result.get("correlations", {})
+                                .get(result["target_col"], {}).items() if k != result["target_col"]}
+        result["report"] = ""
+        return result
 
-        df: pd.DataFrame = etl_result["clean_df"]
-        num_df = df.select_dtypes(include="number")
-
-        with Progress(SpinnerColumn(), TextColumn("[magenta]{task.description}"),
-                      console=console) as prog:
-            t = prog.add_task("Fitting predictive models…")
-
-            # Auto-select target: highest variance column
-            target_col = num_df.var().idxmax()
-            console.print(f"  Auto-selected target column: [yellow]{target_col}[/yellow]")
-            y = num_df[target_col].values
-            X = np.arange(len(y)).reshape(-1, 1)  # index as time proxy
-
-            # linear regression
-            lin_model = LinearRegression()
-            lin_model.fit(X, y)
-            lin_r2 = float(lin_model.score(X, y))
-            lin_pred = lin_model.predict(X)
-            lin_mse = float(np.mean((y - lin_pred) ** 2))
-
-            # polynomial regression
-            poly_model = make_pipeline(PolynomialFeatures(2), LinearRegression())
-            poly_model.fit(X, y)
-            poly_r2 = float(poly_model.score(X, y))
-            poly_pred = poly_model.predict(X)
-            poly_mse = float(np.mean((y - poly_pred) ** 2))
-
-            # 5-step ahead forecast
-            future_idx = np.arange(len(y), len(y) + 5).reshape(-1, 1)
-            lin_forecast  = lin_model.predict(future_idx).round(4).tolist()
-            poly_forecast = poly_model.predict(future_idx).round(4).tolist()
-
-            # Trend decomposition (rolling mean & std)
-            window = max(3, len(y) // 10)
-            rolling_mean = pd.Series(y).rolling(window).mean().dropna().round(4).tolist()
-            rolling_std  = pd.Series(y).rolling(window).std().dropna().round(4).tolist()
-
-            # Detect monotonic trend
-            kendall_tau, kendall_p = stats.kendalltau(X.flatten(), y)
-
-            prog.update(t, description="Models fitted ✓")
-
-
+    def narrate(self, r: dict[str, Any]) -> str:
+        hold = r["holdout"]
+        hold_txt = ("not computed (series too short)" if hold is None else
+                    f"last {hold['periods']} periods held out - MAE linear {hold['linear_mae']:.4f}, "
+                    f"MAE polynomial {hold['poly_mae']:.4f}")
         user_prompt = textwrap.dedent(f"""
-            Target column: {target_col}
-            Observations: {len(y)}
-            Value range: [{float(y.min()):.4f}, {float(y.max()):.4f}]
-            Mean: {float(y.mean()):.4f}
+            Target column: {r['target_col']}
+            Time axis: {r['time_index_source']} ({r['first_period']} to {r['last_period']}, frequency {r['freq']})
+            Observations: {r['n_obs']}  (missing periods interpolated: {r['gaps_filled']})
+            Value range: [{r['y_min']:.4f}, {r['y_max']:.4f}]
+            Mean: {r['y_mean']:.4f}
 
-            Linear regression:
-              R²:  {lin_r2:.4f}
-              MSE: {lin_mse:.4f}
-              Coefficient: {float(lin_model.coef_[0]):.4f}
-              Intercept: {float(lin_model.intercept_):.4f}
-              5-step forecast: {lin_forecast}
+            Linear regression on the time index:
+              R²:  {r['linear_r2']:.4f}
+              MSE: {r['linear_mse']:.4f}
+              Coefficient per period: {r['linear_coef']:.4f}
+              Intercept: {r['linear_intercept']:.4f}
+              Forecast for {r['forecast_index']}: {r['linear_forecast']}
 
             Polynomial regression (degree 2):
-              R²:  {poly_r2:.4f}
-              MSE: {poly_mse:.4f}
-              5-step forecast: {poly_forecast}
+              R²:  {r['poly_r2']:.4f}
+              MSE: {r['poly_mse']:.4f}
+              Forecast for {r['forecast_index']}: {r['poly_forecast']}
 
-            Rolling window ({window}) mean (last 10): {rolling_mean[-10:]}
-            Rolling window ({window}) std  (last 10): {rolling_std[-10:]}
+            Hold-out check: {hold_txt}
+
+            Rolling window ({r['rolling_window']}) mean (last 10): {r['rolling_mean'][-10:]}
+            Rolling window ({r['rolling_window']}) std  (last 10): {r['rolling_std'][-10:]}
 
             Kendall tau trend test:
-              tau:   {kendall_tau:.4f}
-              p-val: {kendall_p:.6f}
-              Monotonic trend: {"Yes" if kendall_p < 0.05 else "No"}
+              tau:   {r['kendall_tau']:.4f}
+              p-val: {r['kendall_p']:.6f}
+              Monotonic trend: {"Yes" if r['kendall_p'] < 0.05 else "No"}
 
-            Top correlates from inferential agent:
-            {json.dumps({k: v for k, v in inferential_result["correlations"].get(target_col, {}).items()
-                          if k != target_col}, indent=2)}
+            Correlates of the target from the inferential agent:
+            {json.dumps(r['correlates'], indent=2)}
         """)
 
         with Progress(SpinnerColumn(), TextColumn("[magenta]{task.description}"),
@@ -121,16 +90,16 @@ class PredictiveAgent:
 
         console.print(Panel(report, title="[bold magenta]Predictive Report[/bold magenta]",
                             border_style="magenta"))
+        return report
 
-        return {
-            "agent": "PredictiveAgent",
-            "target_col": target_col,
-            "linear_r2": lin_r2,
-            "poly_r2": poly_r2,
-            "linear_forecast": lin_forecast,
-            "poly_forecast": poly_forecast,
-            "kendall_tau": kendall_tau,
-            "kendall_p": kendall_p,
-            "report": report,
-        }
-
+    def run(self, etl_result: dict, inferential_result: dict) -> dict[str, Any]:
+        section_header("PREDICTIVE AGENT", "magenta")
+        with Progress(SpinnerColumn(), TextColumn("[magenta]{task.description}"),
+                      console=console) as prog:
+            t = prog.add_task("Fitting predictive models…")
+            result = self.analyze(etl_result, inferential_result)
+            prog.update(t, description="Models fitted ✓")
+        console.print(f"  Target column: [yellow]{result['target_col']}[/yellow]  ·  "
+                      f"time axis: [yellow]{result['time_index_source']}[/yellow]")
+        result["report"] = self.narrate(result)
+        return result

@@ -129,8 +129,9 @@ class OrchestratorAgent:
             Target column: {pred_result['target_col']}
             Linear R²:     {pred_result['linear_r2']:.4f}
             Polynomial R²: {pred_result['poly_r2']:.4f}
-            5-step linear forecast:  {pred_result['linear_forecast']}
-            5-step polynomial forecast: {pred_result['poly_forecast']}
+            Forecast periods: {pred_result['forecast_index']}
+            Linear forecast:  {pred_result['linear_forecast']}
+            Polynomial forecast: {pred_result['poly_forecast']}
             Significant monotonic trend: {"Yes" if pred_result['kendall_p'] < 0.05 else "No"}
         """)
 
