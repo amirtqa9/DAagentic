@@ -2,11 +2,13 @@
 
 The implementation lives in the `daagentic` package.
 """
-from daagentic.agents import ETLAgent, InferentialAgent, OrchestratorAgent, PredictiveAgent
+import sys
+
+from daagentic.agents import ETLAgent, InferentialAgent, OrchestratorAgent, PredictiveAgent  # noqa: F401
 from daagentic.cli import main
-from daagentic.demo import make_demo_data as _make_demo_data
+from daagentic.demo import make_demo_data as _make_demo_data  # noqa: F401
 
 ETLagent = ETLAgent  # old class name
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -31,4 +31,5 @@ def _no_network(monkeypatch):
 def fake_llm(monkeypatch):
     fake = FakeLLM()
     monkeypatch.setattr(llm, "call_claude", fake)
+    monkeypatch.setattr(llm, "preflight", lambda: None)
     return fake
