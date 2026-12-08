@@ -55,15 +55,20 @@ class InferentialAgent:
             t = prog.add_task("Computing statistics…")
 
             # descriptive
-            desc = df.describe().to_dict()
+            desc = num_df.describe().to_dict()
 
             # correlation matrix
             corr_pearson = num_df.corr(method="pearson").round(decimals=3).to_dict()
 
-            # Normality (Shapiro-Wilk, max 5000 rows)
+            # Normality (Shapiro-Wilk, max 5000 rows); needs 3+ distinct observations
             normality: dict[str, dict] = {}
             for col in num_df.columns:
-                sample = num_df[col].dropna().sample(min(len(num_df), 5000), random_state=42)
+                values = num_df[col].dropna()
+                if len(values) < 3 or values.nunique() < 2:
+                    normality[col] = {"statistic": None, "p_value": None, "normal": None,
+                                      "note": "skipped: fewer than 3 observations or constant column"}
+                    continue
+                sample = values.sample(min(len(values), 5000), random_state=42)
                 stat, p = stats.shapiro(sample)
                 normality[col] = {"statistic": round(float(stat), 4),
                                   "p_value": round(float(p), 4),
@@ -72,6 +77,8 @@ class InferentialAgent:
             # One-sample t-test (H0: mean == 0)
             t_tests: dict[str, dict] = {}
             for col in num_df.columns:
+                if num_df[col].dropna().nunique() < 2:
+                    continue
                 t_stat, p_val = stats.ttest_1samp(num_df[col].dropna(), 0)
                 t_tests[col] = {"t_statistic": round(float(t_stat), 4),
                                 "p_value": round(float(p_val), 6),

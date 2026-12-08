@@ -2,24 +2,38 @@ from __future__ import annotations
 
 import json
 import textwrap
-from datetime import datetime
 from typing import Any
 
-import numpy as np
 import pandas as pd
-from scipy import stats
-from sklearn.linear_model import LinearRegression
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import PolynomialFeatures
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
-from rich.table import Table
 
-from .. import config, llm
+from .. import llm
+from ..cleaning import CleaningResult, clean
 from ..ui import console, section_header
 
 
+def load_source(source: str | pd.DataFrame) -> pd.DataFrame:
+    if isinstance(source, pd.DataFrame):
+        return source.copy()
+    if source.endswith(".csv"):
+        return pd.read_csv(source)
+    if source.endswith(".json"):
+        return pd.read_json(source)
+    if source.endswith(".xlsx"):
+        return pd.read_excel(source)
+    if source.endswith(".xml"):
+        return pd.read_xml(source)
+    raise ValueError(f"Unsupported file type: {source}")
+
+
 class ETLAgent:
+    """Cleans the data deterministically (see cleaning.py); Claude only writes the narrative.
+
+    `analyze()` does all the data work and makes no LLM call, `narrate()` asks Claude to
+    describe the result, `run()` does both.
+    """
+
     SYSTEM = textwrap.dedent("""
           You are the ETL Agent in a multi-agent data pipeline.
           You receive a JSON snapshot of a raw dataset along with
@@ -35,73 +49,42 @@ class ETLAgent:
           End with a one-sentence "ETL STATUS: OK" or "ETL STATUS: WARNING – <reason>".
       """)
 
-    def run(self, source: str | pd.DataFrame) -> dict[str, Any]:
-        section_header("ETL AGENT", "green")
-        with Progress(SpinnerColumn(), TextColumn("[green]{task.description}"), console=console) as prog:
-            t = prog.add_task("Loading data...")
-            if isinstance(source, pd.DataFrame):
-                raw = source.copy()
-            elif source.endswith(".csv"):
-                raw = pd.read_csv(source)
-            elif source.endswith(".json"):
-                raw = pd.read_json(source)
+    def analyze(self, source: str | pd.DataFrame, outlier_policy: str = "clip") -> dict[str, Any]:
+        raw = load_source(source)
+        res: CleaningResult = clean(raw, outlier_policy=outlier_policy)
+        return {
+            "agent": "ETLAgent",
+            "clean_df": res.clean_df,
+            "raw_shape": res.raw_shape,
+            "dupes_removed": res.dupes_removed,
+            "nulls_before": res.nulls_before,
+            "nulls_filled": res.nulls_filled,
+            "outlier_flags": res.outlier_flags,
+            "outlier_bounds": res.outlier_bounds,
+            "outlier_policy": res.outlier_policy,
+            "imputed_values": res.imputed_values,
+            "column_types": res.column_types,
+            "time_col": res.time_col,
+            "dropped_columns": res.dropped_columns,
+            "raw_null_rates": res.raw_null_rates,
+            "report": "",
+        }
 
-            elif source.endswith(".xlsx"):
-                raw = pd.read_excel(source)
-
-            elif source.endswith(".xml"):
-                raw = pd.read_xml(source)
-            else:
-                raise ValueError(f"Unsupported file type: {source}")
-            prog.update(t, description="Data loaded ✓")
-
-        console.print(f"Raw shape [yellow]  {raw.shape} [/yellow]")
-
-        with Progress(SpinnerColumn(), TextColumn("[yellow]{task.description}"), console=console) as prog:
-            t = prog.add_task("Transforming data...")
-            df = raw.copy()
-
-            # normalize column names
-            df.columns = df.columns.str.strip().str.lower().str.replace(r"[\s\-]+", "_", regex=True)
-
-            # drop duplicates
-            num_of_duplicates = df.duplicated().sum()
-            df = df.drop_duplicates()
-
-            # convert to numeric
-            for col in df.columns:
-                try:
-                    df[col] = pd.to_numeric(df[col], errors='coerce')
-                except (ValueError, TypeError):
-                    pass
-
-            # replace nulls with mean
-            num_of_nulls = df.isnull().sum().sum()
-            numeric_cols = df.select_dtypes(include=[np.number]).columns
-            df[numeric_cols] = df[numeric_cols].fillna(df[numeric_cols].mean())
-            nulls_after = df.isnull().sum().sum()
-
-            # flag IQR outliers
-            outliers_dict: dict[str, int] = {}
-            for col in numeric_cols:
-                q1, q3 = df[col].quantile(0.25), df[col].quantile(0.75)
-                iqr = q3 - q1
-                mask = (df[col] < q1 - 1.5 * iqr) | (df[col] > q3 + 1.5 * iqr)
-                if mask.sum() > 0:
-                    outliers_dict[col] = int(mask.sum())
-
-            prog.update(t, description="Cleaning done ✓")
-
-        snapshot = df.head(5).to_json(orient="records", indent=2)
-        describe = df.describe(include="all").to_json(indent=2)
+    def narrate(self, result: dict[str, Any]) -> str:
+        df: pd.DataFrame = result["clean_df"]
+        snapshot = df.head(5).to_json(orient="records", indent=2, date_format="iso")
+        describe = df.describe(include="all").to_json(indent=2, date_format="iso")
 
         user_prompt = textwrap.dedent(f"""
-                   Raw shape  : {raw.shape}
+                   Raw shape  : {result['raw_shape']}
                    Clean shape: {df.shape}
-                   Duplicates removed: {num_of_duplicates}
-                   Null values before / after fill: {num_of_nulls} / {nulls_after}
-                   Outlier counts (IQR) per column: {json.dumps(outliers_dict)}
-                   Columns & dtypes: {df.dtypes.to_dict()}
+                   Duplicates removed: {result['dupes_removed']}
+                   Missing numeric values filled (median of non-outlier values): {result['nulls_filled']}
+                   Fill values: {json.dumps(result['imputed_values'])}
+                   Outlier counts (IQR, detected before imputation) per column: {json.dumps(result['outlier_flags'])}
+                   Outlier policy: {result['outlier_policy']}
+                   Column types: {json.dumps(result['column_types'])}
+                   Dropped (all-empty) columns: {result['dropped_columns']}
 
                    First 5 rows (clean):
                    {snapshot}
@@ -118,12 +101,12 @@ class ETLAgent:
 
         console.print(Panel(report, title="[bold green]ETL Report[/bold green]",
                             border_style="green"))
+        return report
 
-        return {
-            "agent": "ETLAgent",
-            "clean_df": df,
-            "dupes_removed": num_of_duplicates,
-            "nulls_filled": num_of_nulls - nulls_after,
-            "outlier_flags": outliers_dict,
-            "report": report,
-        }
+    def run(self, source: str | pd.DataFrame) -> dict[str, Any]:
+        section_header("ETL AGENT", "green")
+        result = self.analyze(source)
+        console.print(f"Raw shape [yellow]  {result['raw_shape']} [/yellow]  →  "
+                      f"clean [yellow]{result['clean_df'].shape}[/yellow]")
+        result["report"] = self.narrate(result)
+        return result
